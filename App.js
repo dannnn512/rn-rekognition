@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -13,7 +14,13 @@ import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Camera, useCameraDevice} from 'react-native-vision-camera';
 import RNFS from 'react-native-fs';
 
-import {clockInEmployee, registerEmployee} from './src/services/attendanceApi';
+import config from './config';
+import {
+  createLivenessSession,
+  registerEmployee,
+  verifyLiveness,
+} from './src/services/attendanceApi';
+import {startAndroidLiveness} from './src/services/livenessBridge';
 
 function App() {
   const [activeTab, setActiveTab] = useState('register');
@@ -66,7 +73,11 @@ function RegisterScreen() {
       });
 
       setMessageType('success');
-      setMessage(response?.message || 'Registration successful.');
+      setMessage(
+        response?.name
+          ? `Registered ${response.name} successfully.`
+          : 'Registration successful.',
+      );
       setName('');
       setEmployeeId('');
     } catch (error) {
@@ -125,10 +136,39 @@ function ClockInScreen() {
   const [result, setResult] = useState(null);
   const [message, setMessage] = useState(null);
   const [messageType, setMessageType] = useState('neutral');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = async imageBase64 => {
+  const handleSubmit = async () => {
     try {
-      const response = await clockInEmployee({imageBase64});
+      setIsSubmitting(true);
+      setMessage(null);
+      setResult(null);
+
+      if (Platform.OS !== 'android') {
+        throw new Error('Liveness clock-in is currently implemented for Android only.');
+      }
+
+      const permissionStatus = await Camera.getCameraPermissionStatus();
+      if (permissionStatus !== 'granted') {
+        const nextStatus = await Camera.requestCameraPermission();
+        if (nextStatus !== 'granted') {
+          throw new Error('Camera permission is required.');
+        }
+      }
+
+      const sessionResponse = await createLivenessSession();
+      const sessionId = sessionResponse?.sessionId;
+
+      if (!sessionId) {
+        throw new Error('Backend did not return a liveness session ID.');
+      }
+
+      await startAndroidLiveness({
+        sessionId,
+        region: config.AWS_REGION,
+      });
+
+      const response = await verifyLiveness(sessionId);
 
       setResult({
         employeeName: response?.employeeName || 'Unknown employee',
@@ -139,7 +179,13 @@ function ClockInScreen() {
     } catch (error) {
       setResult(null);
       setMessageType('error');
-      setMessage(error.message);
+      setMessage(
+        error.message === 'employee not recognized'
+          ? 'Face not recognized'
+          : error.message,
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -147,19 +193,27 @@ function ClockInScreen() {
     <ScrollView contentContainerStyle={styles.screenContent}>
       <Text style={styles.title}>Clock In</Text>
       <Text style={styles.subtitle}>
-        Capture a live photo and send it to the attendance backend.
+        Start the AWS liveness check, then let the backend verify and clock in.
       </Text>
 
-      <CameraCaptureCard
-        buttonLabel="Capture & Clock In"
-        loadingLabel="Clocking in..."
-        onCapture={handleSubmit}
-        onError={errorMessage => {
-          setMessageType('error');
-          setMessage(errorMessage);
-          setResult(null);
-        }}
-      />
+      <View style={styles.cameraCard}>
+        <Text style={styles.sectionTitle}>Liveness Check</Text>
+        <Text style={styles.helperText}>
+          Android will open the native AWS liveness flow and return here after completion.
+        </Text>
+
+        <TouchableOpacity
+          activeOpacity={0.85}
+          disabled={isSubmitting}
+          onPress={handleSubmit}
+          style={[styles.primaryButton, isSubmitting && styles.buttonDisabled]}>
+          {isSubmitting ? (
+            <ActivityIndicator color="#ffffff" />
+          ) : (
+            <Text style={styles.primaryButtonText}>Start Liveness & Clock In</Text>
+          )}
+        </TouchableOpacity>
+      </View>
 
       <MessageBanner message={message} type={messageType} />
 
@@ -275,7 +329,7 @@ function CameraCaptureCard({
             key={cameraKey}
             ref={cameraRef}
             device={device}
-            isActive={!isSubmitting}
+            isActive={true}
             photo={true}
             style={styles.cameraPreview}
           />
@@ -454,7 +508,6 @@ const styles = StyleSheet.create({
   },
   helperText: {
     marginTop: 10,
-    textAlign: 'center',
     fontSize: 13,
     lineHeight: 19,
     color: '#64748b',

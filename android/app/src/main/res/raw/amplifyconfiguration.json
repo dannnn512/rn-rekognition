@@ -1,0 +1,19 @@
+{
+  "auth": {
+    "plugins": {
+      "awsCognitoAuthPlugin": {
+        "IdentityManager": {
+          "Default": {}
+        },
+        "CredentialsProvider": {
+          "CognitoIdentity": {
+            "Default": {
+              "PoolId": "PLACE_YOUR_COGNITO_IDENTITY_POOL_ID_HERE",
+              "Region": "ap-south-1"
+            }
+          }
+        }
+      }
+    }
+  }
+}
